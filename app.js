@@ -58,6 +58,31 @@ function convert(value, currency, target, t, mode) {
   return target === 'GBP' ? usd/rate : usd*rate;
 }
 
+function freshness(quote, now) {
+  const timestamp = quote?.priceAt;
+  if (!positive(quote?.price) || !positive(timestamp) || timestamp > now + 60) return 'Stale';
+  const cadence = quote.venue === '24/7' ? 30*60 : 10*60;
+  if (quote.venue !== '24/7' && now < market.sessionsThrough) {
+    const sessions = market.sessions?.[quote.venue] || [];
+    const recent = sessions.findLast(([open]) => open <= now);
+    if (recent && now >= recent[1]) {
+      const closeLag = recent[1] - timestamp;
+      return closeLag <= 20*60 ? 'Market closed' : 'Stale';
+    }
+    if (recent && timestamp < recent[0]) return now - recent[0] <= 20*60 ? 'Delayed' : 'Stale';
+  }
+  const age = now - timestamp;
+  return age <= cadence + 5*60 ? 'Up to date' : age <= cadence + 20*60 ? 'Delayed' : 'Stale';
+}
+
+function quoteFreshness(quote) {
+  const status = freshness(quote, Date.now()/1000);
+  const date = new Date(quote?.priceAt*1000);
+  const time = Number.isNaN(date.getTime()) ? '' :
+    ` <time datetime="${date.toISOString()}">${dateLabel(quote.priceAt)} · ${gmt(date)} GMT</time>`;
+  return `<div class="quote-freshness">${status}${time}</div>`;
+}
+
 function renderMarkets() {
   $('markets').innerHTML=MARKETS.map(([key,name]) => {
     const q=market.markets?.[key];
@@ -65,7 +90,7 @@ function renderMarkets() {
     let price=number(q?.price, key==='GBPUSD' ? 4 : key==='US10Y' ? 3 : 2);
     if (valid(q?.price)) { if (key==='US10Y') price+='%'; if (['BTC','GOLD','BRENT'].includes(key)) price='$'+price; }
     const selectionKey=`m:${key}`, active=selected.has(selectionKey);
-    return `<div class="market${active?' selected':''}" data-key="${selectionKey}" tabindex="0" role="button" aria-pressed="${active}" aria-label="${escapeHTML(name)}"><span class="selection-check" aria-hidden="true">✓</span><div class="market-name">${name}</div><div class="market-value">${price}</div><div class="market-change ${tone(pct)}">${valid(pct) ? `${pct>0?'↗':pct<0?'↘':'→'} ${pctLabel(pct)}` : '—'}</div></div>`;
+    return `<div class="market${active?' selected':''}" data-key="${selectionKey}" tabindex="0" role="button" aria-pressed="${active}" aria-label="${escapeHTML(name)}"><span class="selection-check" aria-hidden="true">✓</span><div class="market-name">${name}</div><div class="market-value">${price}</div><div class="market-change ${tone(pct)}">${valid(pct) ? `${pct>0?'↗':pct<0?'↘':'→'} ${pctLabel(pct)}` : '—'}</div>${quoteFreshness(q)}</div>`;
   }).join('');
   $('markets').setAttribute('aria-busy','false');
 }
@@ -87,7 +112,7 @@ function renderCards() {
     const q=market.holdings?.[h.key], series=rangeSeries(q), pct=returnOf(q,series), label=`${range} ${pctLabel(pct)}`;
     const currency=h.currency || q?.currency || 'USD';
     const price=valid(q?.price) ? `${currency==='CAD'?'C$':currency==='USD'?'$':currency==='GBP'?'£':''}${number(q.price)}` : '—';
-    return `<article class="stock-card${selected.has(h.key)?' selected':''}" data-key="${escapeHTML(h.key)}" tabindex="0" role="button" aria-pressed="${selected.has(h.key)}" aria-label="${escapeHTML(h.symbol || h.key)}: ${escapeHTML(h.name)}"><span class="selection-check" aria-hidden="true">✓</span><div class="card-top"><span class="ticker">${escapeHTML(h.symbol || h.key)}</span><span class="exchange">${escapeHTML(h.exchange)}</span></div><h3 class="company">${escapeHTML(h.name)}</h3><div class="quote-row"><div><span class="price">${price}</span><span class="currency">${escapeHTML(currency)}</span></div><span class="pill ${tone(pct)}">${label}</span></div><div class="sparkline">${sparkline(q,series,h.key)}</div><div class="card-footer"><span class="${tone(pct)}">${label}</span><a href="https://www.tradingview.com/symbols/${encodeURIComponent((h.tv || h.symbol || h.key).replace(':','-'))}/" target="_blank" rel="noopener noreferrer" aria-label="${escapeHTML(h.name)} on TradingView (opens in a new tab)">TradingView ↗</a></div></article>`;
+    return `<article class="stock-card${selected.has(h.key)?' selected':''}" data-key="${escapeHTML(h.key)}" tabindex="0" role="button" aria-pressed="${selected.has(h.key)}" aria-label="${escapeHTML(h.symbol || h.key)}: ${escapeHTML(h.name)}"><span class="selection-check" aria-hidden="true">✓</span><div class="card-top"><span class="ticker">${escapeHTML(h.symbol || h.key)}</span><span class="exchange">${escapeHTML(h.exchange)}</span></div><h3 class="company">${escapeHTML(h.name)}</h3><div class="quote-row"><div><span class="price">${price}</span><span class="currency">${escapeHTML(currency)}</span></div><span class="pill ${tone(pct)}">${label}</span></div>${quoteFreshness(q)}<div class="sparkline">${sparkline(q,series,h.key)}</div><div class="card-footer"><span class="${tone(pct)}">${label}</span><a href="https://www.tradingview.com/symbols/${encodeURIComponent((h.tv || h.symbol || h.key).replace(':','-'))}/" target="_blank" rel="noopener noreferrer" aria-label="${escapeHTML(h.name)} on TradingView (opens in a new tab)">TradingView ↗</a></div></article>`;
   }).join('');
   $('watchlist').setAttribute('aria-busy','false');
 }
@@ -296,7 +321,7 @@ async function load() {
   if (results[1].status==='fulfilled' && results[1].value?.schemaVersion===2) market=results[1].value; else errors.push('Market data unavailable');
   readSelection();
   render();
-  const updated=new Date(market.updatedAt);
-  $('data-status').textContent=errors.length ? `${errors.join(' · ')} — · The page will retry in 5 minutes.` : `${Number.isNaN(updated.getTime())?'Quote update time —':`Data updated ${dateLabel(updated.getTime()/1000)} ${updated.getUTCFullYear()} at ${gmt(updated)} GMT`} · Missing data shown as —`;
+  const updated=new Date(market.updatedAt ?? NaN);
+  $('data-status').textContent=errors.length ? `${errors.join(' · ')} — · The page will retry in 5 minutes.` : `${Number.isNaN(updated.getTime())?'Snapshot time —':`Snapshot refreshed ${dateLabel(updated.getTime()/1000)} ${updated.getUTCFullYear()} at ${gmt(updated)} GMT`} · Quote times appear with each price`;
 }
 render(); load();

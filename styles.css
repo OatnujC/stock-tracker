@@ -31,3 +31,6 @@ button{font:inherit}.range-toolbar{display:flex;align-items:center;justify-conte
 #markets .market-name{padding-right:12px}
 #markets .sparkline,#markets svg,#markets svg *{pointer-events:none}
 @media(min-width:1151px) and (max-width:1499px){#markets .market-value{font-size:20px}}
+
+.quote-freshness{color:var(--muted);font-size:10px;line-height:1.4;margin-top:5px}
+.quote-freshness time{display:block;font-variant-numeric:tabular-nums}

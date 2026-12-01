@@ -10,13 +10,12 @@ Serve the repository with `python3 -m http.server 8000`, then open http://localh
 
 ## Data and refresh
 
-The UI reads `holdings.json` and the relative file `data/market.json`. GitHub Actions runs `scripts/fetch_quotes.py` approximately every 10 minutes using Yahoo Finance's unofficial chart API, then commits and pushes changed JSON. The workflow also supports **Run workflow** (`workflow_dispatch`). It uses the standard GitHub Actions token with `contents: write`; no custom secrets are needed.
+The dashboard reads `holdings.json` and `data/market.json`. **Actions → Update market quotes → Run workflow** on `main` fetches all symbols immediately, including outside market hours. To run locally, install dependencies with `python3 -m pip install -r scripts/requirements.txt` in a virtual environment, then run `python3 scripts/fetch_quotes.py`.
 
-The script uses Python's standard library and sends a User-Agent. Run it manually with `python3 scripts/fetch_quotes.py`. Schema version 2 provides `holdings.*.intraday1d`, `intraday5d`, `daily1y`, market quotes and `fx` history; each series contains `{t, c}` Unix-second timestamps and closes. PNG uses CAD; the other holdings use USD.
-
-Failed requests produce null quote fields and empty series, displayed as **—**, never fabricated prices. If every request fails, the script exits with an error and preserves the existing file. The page displays the data update timestamp; its live GMT clock is separate from quote freshness. The page reloads every five minutes. All displayed dates and times use GMT (UTC), including during British Summer Time.
-
-Quotes may be delayed. GitHub schedules can run late or be disabled for inactive repositories; market closures and Yahoo availability also affect freshness. Yahoo's unofficial endpoint has no availability guarantee. Gold and Brent use futures, and US 10Y is a yield index.
+- Scheduled equity and index refreshes run every 10 minutes during London, New York and Toronto exchange sessions. The exchange calendars account for holidays, early closes and independent daylight saving transitions. A 20-minute window after each close lets delayed feeds deliver closing prices. Bitcoin runs at :03 and :33 UTC every day. Spot FX uses the New York rollover week, sampled at 10-minute intervals on UTC weekdays and 30-minute intervals otherwise. Gold and Brent futures and the US 10Y yield use the US equity calendar as a polling window, so overnight and weekend futures sessions are outside automated coverage.
+- The Yahoo Finance chart API supplies prices and history. The updater validates symbol, currency, positive finite values and timestamps, retries through both Yahoo hosts with backoff, and retains prior prices and series when individual requests fail or return older data. Valid updates are written atomically. A partial refresh publishes available data and still fails the workflow so the outage is visible.
+- Each card shows the provider's quote timestamp in GMT. During a session, **Up to date** means a quote is no older than the polling interval plus five minutes. **Delayed** allows up to another 15 minutes for provider and scheduler lag. Older or unavailable quotes are **Stale**. After close, a quote from within 20 minutes of the session close is **Market closed**. The page displays the last successful snapshot refresh separately and reloads every five minutes.
+- The report job raises a GitHub Actions failure and assigns the repository owner one open issue for repeated failures. Close the issue after resolving the outage. Delivery of GitHub emails and mobile notifications follows the recipient's notification settings. The workflow serializes refresh and deployment.
 
 ## Symbols
 
@@ -51,23 +50,10 @@ Click watchlist cards (or focus a card and press Enter/Space) to select multiple
 
 Add numeric, nonnegative `shares` for every entry in `holdings.json` to enable value-weighted Combined returns and total value in `baseCurrency` (GBP by default; USD and CAD also supported). Partial share counts keep equal weighting. Value weighting assumes fixed shares throughout the selected period and needs complete price/FX history; missing current prices or FX show total value as **—**. Range and view choices persist in localStorage when available.
 
-## Publish
+## Publishing and incident notes
 
-Enable GitHub Pages from the repository's branch root in Settings → Pages. Keep `.nojekyll` and the committed JSON. If Pages uses branch publishing, commits from the Actions token may not trigger a Pages rebuild; use a Pages deployment workflow triggered by completion of this quote workflow when automatic deployment of refreshed data is needed.
+To activate deployment, commit the workflow to the default branch and set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**, then run **Update market quotes** manually. Confirm that the `github-pages` environment permits `main` and that the live `data/market.json` matches the data commit. The refresh commits changed `data/market.json` to `main` and explicitly deploys a site artifact from the same checkout. The artifact includes the HTML, CSS, JavaScript, holdings and quote JSON, with asset URLs stamped using the current commit. The existing `gh-pages` branch is historical and can be kept for rollback.
 
-Quotes may be delayed · Not financial advice.
+On 1 December 2026, the latest quote snapshot and Pages deployment were both dated 25 November. The workflow lived under `docs/`, so GitHub registered only the built-in Pages build workflow. The documented fallback was a box cron job that required restarting after reboot. The available GitHub history shows when it stopped publishing, but gives no definitive reason. Pages also used `gh-pages` as its branch source, so the template's push to `main` would not have refreshed the live site. The new workflow replaces the box script as the publisher. Running the old `scripts/refresh_and_push.sh` against this repository can race with its data commits.
 
-## Enabling auto-refresh
-
-The updater script is `scripts/fetch_quotes.py`. A ready-to-use GitHub Actions workflow lives at `docs/github-actions-update-quotes.yml` (copy it to `.github/workflows/update-quotes.yml`). Creating workflow files needs the `workflow` OAuth scope on `gh`, which this environment did not have when the site was first published — enable it once in the repo (or re-auth `gh` with that scope), then quotes refresh about every 10 minutes.
-
-## Box refresh (cron substitute)
-
-GitHub Actions workflow push needs a `workflow` OAuth scope this environment lacks, so quotes are refreshed from the shared box by **supercronic** (crontab not available in the container image):
-
-- Crontab: `~/.config/stock-tracker/crontab` → every 10 minutes calls `scripts/refresh_and_push.sh`
-- Script self-gates to **weekdays 08:00–21:30 Europe/London** every 5 minutes, and **hourly** otherwise (nights/weekends, for crypto)
-- Uses `flock` on `.refresh.lock`; logs to `refresh.log`; commits `data: refresh` only when `data/market.json` changed
-- Start: `nohup ~/.config/stock-tracker/run-supercronic.sh &` — **does not auto-start after a box reboot** unless relaunched
-
-Asset URLs are cache-busted with `?v=<short sha>` on each publish so browsers pick up new `app.js` / `styles.css` within one refresh.
+GitHub schedules and Pages delivery can run late, and GitHub may disable schedules after prolonged inactivity. Yahoo's unofficial endpoint may throttle requests, lag, or change without notice. Calendar corrections depend on the pinned exchange-calendar release. The TSX calendar is used for the TSXV holding.
