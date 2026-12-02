@@ -1,0 +1,109 @@
+name: Update market quotes
+
+on:
+  schedule:
+    - cron: '3,33 * * * *'
+    - cron: '13,23,43,53 * * * 1-5'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: market-quotes-and-pages
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.snapshot.outputs.publish }}
+      quote_failure: ${{ steps.quotes.outcome == 'failure' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/requirements.txt
+      - run: python -m pip install -r scripts/requirements.txt
+      - name: Fetch Yahoo quotes and history
+        id: quotes
+        continue-on-error: true
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          args=()
+          if [[ "$EVENT" == schedule ]]; then
+            args+=(--scheduled)
+            if [[ "$SCHEDULE" == '3,33 * * * *' ]]; then args+=(--bitcoin); fi
+          fi
+          python scripts/fetch_quotes.py "${args[@]}"
+      - name: Commit quotes and prepare Pages snapshot
+        id: snapshot
+        run: |
+          if ! git diff --quiet -- data/market.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- data/market.json
+            git commit -m "data: refresh market quotes"
+            git push origin HEAD:main
+          else
+            # Retry publishing the latest committed data after a Pages failure.
+            echo "Using the last committed snapshot"
+          fi
+          mkdir -p site/data
+          cp app.js styles.css holdings.json .nojekyll site/
+          cp data/market.json site/data/
+          version=$(git rev-parse --short HEAD)
+          sed "s/ASSET_VERSION/${version}/g" index.html > site/index.html
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: refresh
+    if: needs.refresh.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+
+  report:
+    needs: [refresh, deploy]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      QUOTE_FAILURE: ${{ needs.refresh.outputs.quote_failure }}
+      REFRESH: ${{ needs.refresh.result }}
+      DEPLOY: ${{ needs.deploy.result }}
+    steps:
+      - name: Report refresh or deployment failure
+        if: env.QUOTE_FAILURE == 'true' || env.REFRESH != 'success' || env.DEPLOY == 'failure'
+        run: |
+          echo "::error::Market data refresh or Pages deployment failed. See the refresh and deploy jobs."
+          title="Automated market data refresh failed"
+          existing=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq '.[] | select(.user.login == "github-actions[bot]" and .title == "Automated market data refresh failed") | .number')
+          if [[ -z "$existing" ]]; then
+            gh issue create --title "$title" --assignee "${GH_REPO%%/*}" --body "The automated market data refresh or GitHub Pages deployment failed. See [the Actions run]($RUN_URL) for details. Cached quotes are retained where available."
+          fi
+          exit 1
